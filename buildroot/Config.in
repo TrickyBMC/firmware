@@ -1,0 +1,5 @@
+#
+# TrickyBMC BR2 external package menu.
+# Package Config.in files (our Rust tools, Task 7) get sourced here.
+#
+# source "$BR2_EXTERNAL_TRICKYBMC_PATH/package/bmc-identify/Config.in"

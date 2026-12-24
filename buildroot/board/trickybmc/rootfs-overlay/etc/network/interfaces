@@ -1,0 +1,26 @@
+# TrickyBMC network.
+# The dedicated BMC management port is on mac1 (eth0), a Realtek RTL8211D at
+# MDIO addr 0 (KB d47603d3/24489be6). mac0 (eth1) has no PHY — its DHCP fails
+# harmlessly. Neither is NC-SI / shares the host I350, so bringing them up
+# cannot wedge the host. DHCP option 224 may carry an SSH key; keys are also
+# taken from the u-boot env authkey, so dropbear is reachable either way.
+#
+# CAP TO 100M-FULL (pre-up, advertise 0x008 = 100baseT-Full only): mainline
+# ftgmac100 on this AST2300 + slow ARM926 cannot drain a gigabit RX ring, so at
+# 1Gbps it overflows (RPKT_LOST/NO_RXBUF) and the NAPI poll livelocks
+# (watchdog soft lockup in ftgmac100_poll, multi-second stalls, IRQ storm).
+# 100M (~10x less RX pressure) removes the trigger; gigabit is pointless for a
+# BMC. ethtool renegotiates the link when advertise changes.
+auto lo
+iface lo inet loopback
+
+auto eth0
+iface eth0 inet dhcp
+    pre-up ethtool -s eth0 advertise 0x008 || true
+    pre-up ethtool -K eth0 gro off rx off tx off tso off gso off sg off || true
+    udhcpc_opts -O 224
+
+auto eth1
+iface eth1 inet dhcp
+    pre-up ethtool -s eth1 advertise 0x008 || true
+    udhcpc_opts -O 224

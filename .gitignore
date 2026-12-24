@@ -1,0 +1,21 @@
+# build artifacts
+*.uImage
+uImage
+*zImage*
+*.bin
+System.map
+*.sym
+/ksrc/
+target/
+boot-spike/initramfs/
+
+# local-only secret-scan patterns (unit-specific identifiers)
+.scrub-local
+output/
+tools/*/target/
+buildroot/board/trickybmc/rootfs-overlay/usr/bin/bmc-identify
+buildroot/board/trickybmc/rootfs-overlay/usr/bin/pkg
+buildroot/board/trickybmc/rootfs-overlay/usr/bin/provision
+docs/superpowers/
+docs/runbooks/
+boot-spike/

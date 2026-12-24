@@ -1,0 +1,18 @@
+#!/bin/sh
+# Set eth0's MAC from the board's own u-boot env (ethaddr), read from the whole-chip
+# mtd0 at the env offset 0x30000. Generic: each unit carries its own ethaddr. Runs
+# before S40network so NC-SI/udhcpc use the real address (DHCP reservations key on it).
+case "$1" in
+  start)
+    MTD=/dev/mtd0
+    [ -c "$MTD" ] || MTD=/dev/mtdblock0
+    MAC=$(dd if="$MTD" bs=65536 skip=3 count=1 2>/dev/null | strings | sed -n 's/^ethaddr=//p' | head -1)
+    case "$MAC" in
+      [0-9A-Fa-f][0-9A-Fa-f]:*:*:*:*:[0-9A-Fa-f][0-9A-Fa-f])
+        ip link set dev eth0 address "$MAC" 2>/dev/null \
+          && echo "trickybmc: eth0 MAC set from u-boot env: $MAC" > /dev/kmsg ;;
+      *) echo "trickybmc: no valid ethaddr in u-boot env; keeping kernel default MAC" > /dev/kmsg ;;
+    esac
+    ;;
+esac
+exit 0

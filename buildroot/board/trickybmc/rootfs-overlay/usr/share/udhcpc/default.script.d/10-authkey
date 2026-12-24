@@ -1,0 +1,40 @@
+#!/bin/sh
+# udhcpc drop-in (sourced/run by the stock default.script). Capture a
+# DHCP-offered SSH public key (site-specific option 224) and hand it to
+# provisioning. Robust to BusyBox's option env-var naming: prefer the usual
+# names, else scan the environment for a value shaped like an ssh public key.
+# Requested via 'udhcpc_opts -O 224' in /etc/network/interfaces.
+[ "$1" = "bound" ] || [ "$1" = "renew" ] || exit 0
+
+KEY=""
+for v in "$opt224" "$ssh_authkey" "$sshkey"; do
+  case "$v" in
+    "ssh-ed25519 "*|"ssh-rsa "*|"ecdsa-sha2-"*) KEY="$v"; break ;;
+  esac
+done
+if [ -z "$KEY" ]; then
+  KEY=$(env | sed -n \
+    -e 's/^[A-Za-z0-9_]*=\(ssh-ed25519 .*\)$/\1/p' \
+    -e 's/^[A-Za-z0-9_]*=\(ssh-rsa .*\)$/\1/p' \
+    -e 's/^[A-Za-z0-9_]*=\(ecdsa-sha2-[A-Za-z0-9-]* .*\)$/\1/p' | head -1)
+fi
+[ -n "$KEY" ] || exit 0
+
+mkdir -p /run/provision
+printf '%s' "$KEY" > /run/provision/dhcp-authkey   # staged for S40provision too
+
+# Install now so a running dropbear sees it on the next connection (TOFU; a
+# pinned key is never overridden). CRITICAL: this hook runs during network
+# bring-up (S40network), BEFORE S40provision — so we must ALSO pass the u-boot
+# env 'authkey' here, or a first-boot DHCP offer (incl. a rogue one on the
+# segment) would pin before the flasher's local key is ever considered.
+# resolve() tries env before dhcp, so local intent always wins. Env read is the
+# same method as S40provision (mtd0 @ env offset 0x30000).
+if [ -x /usr/bin/provision ]; then
+  MTD=/dev/mtd0; [ -c "$MTD" ] || MTD=/dev/mtdblock0
+  EK=$(dd if="$MTD" bs=65536 skip=3 count=1 2>/dev/null | strings | sed -n 's/^authkey=//p' | head -1)
+  set --
+  [ -n "$EK" ] && set -- --env-key "$EK"
+  provision resolve --overlay /overlay "$@" --dhcp-key "$KEY" >/dev/null 2>&1
+fi
+exit 0

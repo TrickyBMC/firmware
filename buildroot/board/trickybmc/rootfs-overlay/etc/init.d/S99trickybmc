@@ -1,0 +1,10 @@
+#!/bin/sh
+# Boot-proof marker for headless bring-up: appears in the kernel log ring,
+# readable from DRAM over P2A (__log_buf) and over netconsole. Confirms busybox
+# init reached userspace on the read-only squashfs root.
+case "$1" in
+	start)
+		echo ">>>> TrickyBMC base: squashfs userspace reached on AST2300 <<<<" > /dev/kmsg 2>/dev/null
+		;;
+esac
+exit 0

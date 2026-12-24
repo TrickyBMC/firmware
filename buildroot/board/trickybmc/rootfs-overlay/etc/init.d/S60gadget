@@ -1,0 +1,105 @@
+#!/bin/sh
+# S60gadget — build the ONE composite USB KVM gadget on an aspeed-vhub port:
+#   hid.0 = boot keyboard (/dev/hidg0, host LED out readable)
+#   hid.1 = absolute mouse (/dev/hidg1)
+#   mass_storage.0 = lun.0 CD (ro) + lun.1 removable disk
+#   ecm.0 = USB-ethernet to the host (usb0, BMC 10.76.0.2/24) — LAB access path
+#           so a mgmt-NIC (NC-SI) failure can never cost us access. Host side gets
+#           10.76.0.1/24. NOT a bmcd function; additive to the composite.
+# The firmware owns construction + UDC bind; bmcd only writes runtime LUN attrs
+# (lun.N/file,cdrom,ro,forced_eject) and the hidg nodes. Contract:
+# docs/superpowers/specs/2026-12-23-bmcd-interface-contract.md. Recipe: KB 910ccb20.
+G=/sys/kernel/config/usb_gadget/trickybmc
+
+start() {
+	modprobe libcomposite 2>/dev/null
+	[ -d /sys/kernel/config/usb_gadget ] || mount -t configfs none /sys/kernel/config 2>/dev/null
+	[ -d "$G" ] && { echo "gadget: already present"; return 0; }
+
+	mkdir -p "$G" || return 1
+	echo 0x1d6b > "$G/idVendor"		# Linux Foundation (generic)
+	echo 0x0104 > "$G/idProduct"		# multifunction composite
+	echo 0x0200 > "$G/bcdUSB"
+	echo 0x0100 > "$G/bcdDevice"
+	mkdir -p "$G/strings/0x409"
+	echo "TrickyBMC"             > "$G/strings/0x409/manufacturer"
+	echo "TrickyBMC Virtual KVM" > "$G/strings/0x409/product"
+	echo "0001"                  > "$G/strings/0x409/serialnumber"
+	mkdir -p "$G/configs/c.1/strings/0x409"
+	echo "KVM" > "$G/configs/c.1/strings/0x409/configuration"
+	echo 250   > "$G/configs/c.1/MaxPower"
+
+	# hid.0 : boot keyboard (8-byte report; 5 LED out bits + 3 pad)
+	mkdir -p "$G/functions/hid.0"
+	echo 1 > "$G/functions/hid.0/protocol"
+	echo 1 > "$G/functions/hid.0/subclass"
+	echo 8 > "$G/functions/hid.0/report_length"
+	printf '\x05\x01\x09\x06\xa1\x01\x05\x07\x19\xe0\x29\xe7\x15\x00\x25\x01\x75\x01\x95\x08\x81\x02\x95\x01\x75\x08\x81\x03\x95\x05\x75\x01\x05\x08\x19\x01\x29\x05\x91\x02\x95\x01\x75\x03\x91\x03\x95\x06\x75\x08\x15\x00\x25\x65\x05\x07\x19\x00\x29\x65\x81\x00\xc0' \
+		> "$G/functions/hid.0/report_desc"
+
+	# hid.1 : absolute mouse (byte0 buttons; X,Y u16 LE 0..32767; wheel i8)
+	mkdir -p "$G/functions/hid.1"
+	echo 2 > "$G/functions/hid.1/protocol"
+	echo 0 > "$G/functions/hid.1/subclass"
+	echo 6 > "$G/functions/hid.1/report_length"
+	printf '\x05\x01\x09\x02\xa1\x01\x09\x01\xa1\x00\x05\x09\x19\x01\x29\x03\x15\x00\x25\x01\x95\x03\x75\x01\x81\x02\x95\x01\x75\x05\x81\x03\x05\x01\x09\x30\x09\x31\x16\x00\x00\x26\xff\x7f\x75\x10\x95\x02\x81\x02\x09\x38\x15\x81\x25\x7f\x75\x08\x95\x01\x81\x06\xc0\xc0' \
+		> "$G/functions/hid.1/report_desc"
+
+	# mass_storage.0 : lun.0 CD (ro), lun.1 removable disk — both empty at bind
+	mkdir -p "$G/functions/mass_storage.0"
+	echo 1 > "$G/functions/mass_storage.0/stall"
+	echo 1 > "$G/functions/mass_storage.0/lun.0/cdrom"
+	echo 1 > "$G/functions/mass_storage.0/lun.0/ro"
+	echo 1 > "$G/functions/mass_storage.0/lun.0/removable"
+	echo "" > "$G/functions/mass_storage.0/lun.0/file"
+	mkdir -p "$G/functions/mass_storage.0/lun.1"
+	echo 0 > "$G/functions/mass_storage.0/lun.1/cdrom"
+	echo 1 > "$G/functions/mass_storage.0/lun.1/removable"
+	echo "" > "$G/functions/mass_storage.0/lun.1/file"
+
+	# ecm.0 : USB-ethernet lab access path (locally-administered MACs)
+	mkdir -p "$G/functions/ecm.0"
+
+	ln -sf "$G/functions/hid.0"          "$G/configs/c.1/"
+	ln -sf "$G/functions/hid.1"          "$G/configs/c.1/"
+	ln -sf "$G/functions/mass_storage.0" "$G/configs/c.1/"
+	ln -sf "$G/functions/ecm.0"          "$G/configs/c.1/"
+
+	# Bind the first vhub UDC port. Per KB 910ccb20 the per-port 'state' stays
+	# "not attached" even when bound, so pick deterministically (first vhub UDC);
+	# host-side lsusb/dmesg is the real success signal.
+	UDC=$(ls /sys/class/udc/ 2>/dev/null | grep -m1 vhub)
+	[ -z "$UDC" ] && UDC=$(ls /sys/class/udc/ 2>/dev/null | head -1)
+	if [ -z "$UDC" ]; then echo "gadget: no UDC found" >&2; return 1; fi
+	echo "$UDC" > "$G/UDC" && echo "gadget: bound to $UDC"
+
+	# Bring up the ecm lab-access interface (BMC side 10.76.0.2/24).
+	# The netdev appears once the gadget is bound; name is in ecm.0/ifname.
+	IF=$(cat "$G/functions/ecm.0/ifname" 2>/dev/null)
+	i=0; while [ -n "$IF" ] && [ ! -e "/sys/class/net/$IF" ] && [ $i -lt 20 ]; do
+		sleep 0.2; i=$((i+1)); done
+	if [ -n "$IF" ] && [ -e "/sys/class/net/$IF" ]; then
+		ip addr add 10.76.0.2/24 dev "$IF" 2>/dev/null
+		ip link set "$IF" up 2>/dev/null
+		echo "gadget: $IF up as 10.76.0.2/24 (lab access; host = 10.76.0.1)"
+	else
+		echo "gadget: ecm ifname not found (usb net unavailable)" >&2
+	fi
+}
+
+stop() {
+	[ -d "$G" ] || return 0
+	echo "" > "$G/UDC" 2>/dev/null
+	rm -f "$G/configs/c.1/hid.0" "$G/configs/c.1/hid.1" "$G/configs/c.1/mass_storage.0" "$G/configs/c.1/ecm.0"
+	rmdir "$G/functions/mass_storage.0/lun.1" 2>/dev/null
+	rmdir "$G/functions/hid.0" "$G/functions/hid.1" "$G/functions/mass_storage.0" "$G/functions/ecm.0" 2>/dev/null
+	rmdir "$G/configs/c.1/strings/0x409" "$G/configs/c.1" 2>/dev/null
+	rmdir "$G/strings/0x409" "$G" 2>/dev/null
+}
+
+case "$1" in
+	start) start ;;
+	stop)  stop ;;
+	restart) stop; start ;;
+	*) echo "usage: $0 {start|stop|restart}" >&2; exit 1 ;;
+esac

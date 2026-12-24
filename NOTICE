@@ -1,0 +1,24 @@
+TrickyBMC — trademark and affiliation notice
+=============================================
+
+TrickyBMC is an independent, community project. It is NOT affiliated with,
+endorsed by, sponsored by, or connected to ASPEED Technology Inc., American
+Megatrends International (AMI), ASUSTeK Computer Inc., or any other company.
+
+All trademarks are the property of their respective owners and are used here
+only nominatively — to describe hardware and firmware compatibility, as a
+statement of fact:
+
+  - ASPEED and AST2300 (and other AST part numbers) are trademarks of
+    ASPEED Technology Inc.
+  - AMI and MegaRAC are trademarks of American Megatrends International, LLC.
+  - ASUS and ASMB are trademarks of ASUSTeK Computer Inc.
+
+Use of these names does not imply any endorsement by, or association with,
+their owners.
+
+TrickyBMC redistributes NO firmware, binaries, PCB artwork, or other materials
+originating from these companies. It consists of original (clean-room) work
+plus upstream open-source components (Linux, Das U-Boot, BusyBox, and others),
+each under its own license; a written offer of source accompanies any binary
+distribution of GPL-covered components.

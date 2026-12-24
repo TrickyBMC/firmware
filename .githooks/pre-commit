@@ -1,0 +1,12 @@
+#!/bin/sh
+# TrickyBMC pre-commit — the local half of the safety net.
+# Enable once per clone:   git config core.hooksPath .githooks
+# Bypass (discouraged):    git commit --no-verify
+#
+# CI re-runs the scrub as the enforced backstop for contributors who haven't
+# enabled the hook.
+set -e
+root="$(git rev-parse --show-toplevel)"
+
+# secrets / PII — block at commit time (a leaked secret is leaked once pushed).
+bash "$root/scrub-check.sh" "$root"

@@ -1,0 +1,81 @@
+#!/bin/sh
+# TrickyBMC persistent writable storage.
+#
+# The root fs is a read-only squashfs (rollback-safe: the base never changes).
+# This brings up a UBIFS on the 'overlay' SPI-NOR partition and overlayfs-mounts
+# it onto the trees that must survive reboots (config, logs, home, packages).
+# If a mountable 'overlay' volume is absent (first boot, or a half-initialised
+# UBI from a prior attempt), the UBI is wiped and recreated once; thereafter the
+# volume mounts directly and writes persist. If anything fails, we log it and
+# leave the system running read-only rather than failing to boot.
+#
+# Verification is headless (our image has no reachable console yet): progress,
+# exit codes and stderr go to the kernel log ring (/dev/kmsg), read back from
+# DRAM over the host P2A bridge.
+
+OVL=/overlay
+ERR=/tmp/ovl.err
+log(){ echo "trickybmc-overlay: $*" > /dev/kmsg 2>/dev/null; }
+
+# Mount the UBIFS volume by its device NODE (busybox mount mishandles the
+# "ubiN:name" source form); fall back to the name form just in case.
+mount_ubifs(){
+	mount -t ubifs /dev/ubi0_0 "$OVL" 2>"$ERR" || mount -t ubifs ubi0:overlay "$OVL" 2>"$ERR"
+}
+
+start() {
+	M=$(sed -n 's/^mtd\([0-9]*\): .*"overlay".*/\1/p' /proc/mtd)
+	[ -n "$M" ] || { log "no 'overlay' MTD partition; read-only"; return 0; }
+
+	ubiattach -m "$M" >"$ERR" 2>&1; log "ubiattach mtd$M rc=$? [$(cat "$ERR")]"
+	mkdir -p "$OVL"
+
+	if ! mount_ubifs; then
+		# Distinguish "blank UBI, first boot" from "populated volume that won't
+		# mount" (power-loss corruption). Reformatting the latter would WIPE the
+		# dropbear host keys and every pkg-installed package, so only (re)init
+		# when the 'overlay' volume is genuinely absent. If the volume node
+		# exists but failed to mount, preserve it and stay read-only for manual
+		# recovery rather than destroying data.
+		if [ -e /dev/ubi0_0 ]; then
+			log "overlay volume present but unmountable [$(cat "$ERR")]; NOT reformatting (preserving host keys + packages); read-only"
+			return 0
+		fi
+		log "no overlay volume (blank UBI / first boot); initialising"
+		ubidetach -m "$M" >/dev/null 2>&1
+		ubiformat "/dev/mtd$M" -y -q >"$ERR" 2>&1; log "ubiformat rc=$? [$(cat "$ERR")]"
+		ubiattach -m "$M" >"$ERR" 2>&1; log "re-attach rc=$? [$(cat "$ERR")]"
+		ubimkvol /dev/ubi0 -N overlay -m >"$ERR" 2>&1; log "ubimkvol rc=$? [$(cat "$ERR")]"
+		mount_ubifs; r=$?; log "mount rc=$r [$(cat "$ERR")]"
+		[ "$r" -eq 0 ] || { log "UBIFS mount failed; read-only"; return 0; }
+	fi
+	log "UBIFS mounted on $OVL"
+
+	for d in etc var root opt; do
+		[ -d "/$d" ] || continue
+		u="$OVL/$d/upper"; w="$OVL/$d/work"
+		mkdir -p "$u" "$w"
+		if mount -t overlay overlay -o "lowerdir=/$d,upperdir=$u,workdir=$w" "/$d" 2>"$ERR"; then
+			log "rw overlay on /$d"
+		else
+			log "overlay /$d FAILED [$(cat "$ERR")]"
+		fi
+	done
+
+	RAW=$(cat "$OVL/bootcount" 2>/dev/null)
+	C=$(( ${RAW:-0} + 1 ))
+	if echo "$C" > "$OVL/bootcount" 2>"$ERR"; then
+		sync; sync
+		log "bootcount write OK: raw_was=[$RAW] now=$C"
+	else
+		log "bootcount WRITE FAILED [$(cat "$ERR")] raw_was=[$RAW]"
+	fi
+	ls -la "$OVL" >"$ERR" 2>&1; log "overlay contents: [$(cat "$ERR" | tr '\n' '|')]"
+}
+
+case "$1" in
+	start|'') start ;;
+	stop) umount -r "$OVL" 2>/dev/null ;;
+	*) echo "usage: $0 {start|stop}" >&2; exit 1 ;;
+esac
+exit 0

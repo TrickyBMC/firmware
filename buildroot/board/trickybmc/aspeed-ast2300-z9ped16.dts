@@ -1,0 +1,131 @@
+// SPDX-License-Identifier: GPL-2.0+
+// TrickyBMC base-image DT for the ASUS Z9PE-D16 ASMB6 BMC (ASPEED AST2300).
+// The AST2300 is register-compatible with the AST2400 (KB 943319a4), so we
+// reuse aspeed-g4.dtsi and the ast2400 drivers, overriding only board bits.
+// Extends boot-spike/aspeed-ast2300-z9ped16.dts. SPI-NOR partitions are added
+// in Task 3 (flash map: uImage@0x1000000, rootfs@0x1700000, overlay@0x1b00000).
+/dts-v1/;
+
+#include "aspeed-g4.dtsi"
+
+/ {
+	model = "ASUS Z9PE-D16 ASMB6 (AST2300)";
+	compatible = "aspeed,ast2300", "aspeed,ast2400";
+
+	memory@40000000 {
+		device_type = "memory";
+		reg = <0x40000000 0x07000000>;	/* 112 MB visible to Linux (per /proc/iomem) */
+	};
+
+	reserved-memory {
+		#address-cells = <1>;
+		#size-cells = <1>;
+		ranges;
+
+		/* The video engine captures the host framebuffer into source +
+		   reference + compressed DMA buffers (stock reserved ~24 MB of
+		   bigphysarea for this). Default CMA so aspeed-video's
+		   dma_alloc_coherent pulls from here. */
+		video_cma: cma@45000000 {
+			compatible = "shared-dma-pool";
+			reusable;
+			reg = <0x45000000 0x02000000>;	/* 32 MB */
+			linux,cma-default;
+		};
+	};
+
+	chosen {
+		/* Real bootargs come from the u-boot env (bootm), honoured via
+		   ATAG_DTB_COMPAT_CMDLINE_FROM_BOOTLOADER. This is only a fallback. */
+		bootargs = "console=ttyS4,38400n8 earlycon=uart8250,mmio32,0x1e784000,38400 loglevel=8";
+		stdout-path = "serial4:38400n8";
+	};
+};
+
+&uart5 { status = "okay"; };		/* console (ttyS4, DEBUGUART1) */
+&vhub  { status = "okay"; };		/* USB device controller / gadget */
+
+&video { status = "okay"; };		/* VE (ast2400-video-engine); CMA above. KVM capture -> /dev/video0 */
+
+&adc   { status = "okay"; };		/* ADC voltages -> IIO (sensors) */
+
+&mac0 {					/* dedicated BMC mgmt LAN (DM_LAN1), NOT NC-SI */
+	/* Stock (ast_eth0, ethaddr <stock-bmc-mac> = .120) drives a Marvell
+	   88E1111 gigabit PHY on RGMII — the dedicated port by the USB stack, its
+	   OWN PHY, so it never shares the host's I350. (Our earlier use-ncsi put
+	   this MAC on the I350 port 0 and fought the host — the wedge.)
+	   phy-mode: try "rgmii" first; if no link, try "rgmii-id"/"rgmii-rxid"
+	   (88E1111 internal RGMII delays).
+	   NO phy-handle and NO mdio child node: ftgmac100 then does
+	   mdiobus_register (scans ALL 32 MDIO addresses) and phy_find_first(),
+	   connecting to the 88E1111 at whatever address it lives on — the AMI
+	   stock driver scanned 0..31 too. Hardcoding ethernet-phy@0 reg=<0> made
+	   phylib probe ONLY addr 0 and report "MDIO device at address 0 is
+	   missing" -> "Failed to connect to phy" -> probe failed -22 (the PHY is
+	   not at address 0). KB e3e9b4f3. */
+	status = "okay";
+	phy-mode = "rgmii";
+	/* NO pinctrl here on purpose. The stock AMI u-boot (ethact=ast_eth0)
+	   already muxes mac0's RGMII+MDIO pins for its own network, and our
+	   runtime attempt to re-apply &pinctrl_rgmii1_default/&pinctrl_mdio1_default
+	   FAILED ("ftgmac100 ...: Error applying setting, reverse things back"),
+	   leaving MDIO un-muxed -> "eth0: no PHY found" -> "MII probe failed!".
+	   Inheriting u-boot's mux lets phylib scan the bus. If a PHY is STILL not
+	   found, the 88E1111 is probably on mac1's MDIO, not mac0's. KB e3e9b4f3. */
+};
+
+&mac1 {					/* AMI BASE2 (0x1E680000). mac0's MDIO scan found NO PHY, so
+					   test whether the dedicated 88E1111 is on mac1 instead. */
+	status = "okay";
+	phy-mode = "rgmii-id";	/* RTL8211 applies the RGMII RX+TX delays */
+	pinctrl-names = "default";
+	pinctrl-0 = <&pinctrl_mdio2_default>;
+	/* mac1 is the SECOND interface. Its PHY (a Realtek RTL8211, ID 0x001cc914,
+	   at MDIO addr 0 — confirmed by a live P2A MDIO scan, NOT the 88E1111 our
+	   notes assumed) hangs on the MDIO2 pins, which are gated by SCU90[2]. The
+	   stock u-boot used mac0 (ast_eth0=BASE1) so it never set SCU90[2] -> mac1's
+	   MDIO read 0 -> no PHY -> no link. We only need the mdio2 group here: the
+	   RGMII2 DATA pins are already strap-selected (SCU70[7]=1 = RGMII, not RMII),
+	   and pulling in pinctrl_rgmii2_default made the whole apply fail and revert,
+	   which is why SCU90[2] stayed 0 before. No hardcoded PHY node: ftgmac100
+	   scans and phy_find_first picks addr 0. KB 24489be6 (corrected). */
+};
+
+&vuart { status = "disabled"; };	/* host Super I/O owns COM1/COM2 on this board; no LPC bridge */
+
+&fmc {					/* SPI flash controller + NOR layout */
+	status = "okay";
+
+	flash@0 {
+		status = "okay";
+		label = "bmc-nor";		/* 32 MB MX25L25635 (4-byte addressing) */
+		m25p,fast-read;
+		spi-max-frequency = <50000000>;
+		#address-cells = <1>;
+		#size-cells = <1>;
+
+		/* We own only the empty UPPER 16 MB. The lower 16 MB is stock
+		   u-boot (0x0-0x2FFFF), its env (0x30000), and the AMI
+		   rootfs/conf — deliberately left undeclared so the kernel never
+		   touches it. Partition order fixes the mtd indices:
+		   master=mtd0; mtd1=uimage, mtd2=rootfs, mtd3=overlay (root=/dev/mtdblock2). */
+		partitions {
+			compatible = "fixed-partitions";
+			#address-cells = <1>;
+			#size-cells = <1>;
+
+			partition@1000000 {
+				label = "uimage";
+				reg = <0x1000000 0x0700000>;	/* 7 MB */
+			};
+			partition@1700000 {
+				label = "rootfs";
+				reg = <0x1700000 0x0400000>;	/* 4 MB squashfs, ro */
+			};
+			partition@1b00000 {
+				label = "overlay";
+				reg = <0x1b00000 0x04f0000>;	/* ~5 MB UBI (Task 4) */
+			};
+		};
+	};
+};

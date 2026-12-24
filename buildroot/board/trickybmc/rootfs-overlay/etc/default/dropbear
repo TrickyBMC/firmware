@@ -1,0 +1,5 @@
+# TrickyBMC: dropbear is KEY-ONLY. -s disables all password logins over SSH, so
+# no shipped/generated password is ever accepted over the network; root access
+# requires a provisioned SSH key (see /etc/init.d/S40provision). The generated
+# fallback password (keyless units) is for the physical UART console only.
+DROPBEAR_ARGS="-s"

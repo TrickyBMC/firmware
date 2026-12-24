@@ -1,0 +1,4 @@
+# Linker for the cross target only; no [build] target so `cargo test` runs on
+# the host. The image build passes --target explicitly (see ../../build.sh).
+[target.armv5te-unknown-linux-musleabi]
+linker = "rust-lld"

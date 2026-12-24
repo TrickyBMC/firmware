@@ -1,0 +1,69 @@
+#!/bin/sh
+# Provision root SSH access before dropbear (S50). Resolution, first match wins:
+#   1. key already pinned on the overlay
+#   2. u-boot env 'authkey' (set by the host flasher; read from mtd0 @ 0x30000)
+#   3. DHCP-offered pubkey (captured by udhcpc into /run/provision/dhcp-authkey)
+#   4. else: a generated one-time root password, shown once, never persisted to
+#      a file beyond /etc/shadow (0600).
+# The TOFU pin lives on the overlay; the heavy lifting is in /usr/bin/provision.
+# See docs/superpowers/specs/2026-12-23-credential-provisioning-design.md.
+OVL=/overlay
+
+case "$1" in
+  start)
+    # Channel 2: u-boot env authkey (same sector/method as S39setmac).
+    MTD=/dev/mtd0
+    [ -c "$MTD" ] || MTD=/dev/mtdblock0
+    EK=$(dd if="$MTD" bs=65536 skip=3 count=1 2>/dev/null | strings | sed -n 's/^authkey=//p' | head -1)
+    # Channel 3: DHCP key captured earlier by udhcpc (if a lease already bound).
+    DK=$(cat /run/provision/dhcp-authkey 2>/dev/null)
+
+    set --
+    [ -n "$EK" ] && set -- "$@" --env-key "$EK"
+    [ -n "$DK" ] && set -- "$@" --dhcp-key "$DK"
+
+    D=$(provision resolve --overlay "$OVL" "$@" 2>/dev/null)
+
+    if [ "$D" = "USE_KEY" ]; then
+      # Install the pinned key as a REAL FILE, not a symlink: dropbear lstat()s
+      # ~/.ssh/authorized_keys and a symlink's own mode is lrwxrwxrwx (0777), which
+      # its perm check reads as world-writable and REFUSES the key (silent auth
+      # failure). Copy + strict perms instead. /root is 0755 via overlayfs, so
+      # tighten it too (dropbear wants $HOME not group/other-writable; 0755 passes
+      # but 0700 is unambiguous).
+      mkdir -p /root/.ssh && chmod 700 /root/.ssh
+      cp "$OVL/ssh/authorized_keys" /root/.ssh/authorized_keys
+      chmod 600 /root/.ssh/authorized_keys
+      chmod 700 /root
+      chown -R root:root /root/.ssh 2>/dev/null
+      # Key-only posture: a key-provisioned unit keeps NO console password
+      # either (re-lock in case an earlier keyless boot set a fallback one).
+      sed -i 's,^root:[^:]*:,root:*:,' /etc/shadow 2>/dev/null
+      echo "trickybmc: root provisioned by SSH key (key-only; console password locked)" > /dev/kmsg
+    else
+      # No key anywhere. Generate a one-time password ONLY if root has no usable
+      # one yet (locked/empty), so a shown password stays stable across reboots.
+      CUR=$(sed -n 's/^root:\([^:]*\):.*/\1/p' /etc/shadow 2>/dev/null)
+      case "$CUR" in
+        ""|"!"|"!!"|"*")
+          # Hash with mkpasswd (chpasswd is not in this busybox) and sed the
+          # hash into root's shadow field. ',' delimiter avoids the hash's '/'.
+          PW=$(head -c 12 /dev/urandom | base64 | tr -d '/+=' | cut -c1-16)
+          HASH=$(mkpasswd -m sha512 "$PW" 2>/dev/null)
+          if [ -n "$HASH" ]; then
+            sed -i "s,^root:[^:]*:,root:$HASH:," /etc/shadow
+            MSG="*** trickybmc: no SSH key provisioned; one-time root password: $PW ***"
+            echo "$MSG" > /dev/console 2>/dev/null
+            echo "$MSG" > /dev/kmsg 2>/dev/null
+          else
+            echo "trickybmc: mkpasswd failed; root stays locked (use a key or the UART)" > /dev/kmsg
+          fi
+          ;;
+        *)
+          echo "trickybmc: no SSH key; keeping existing root password" > /dev/kmsg
+          ;;
+      esac
+    fi
+    ;;
+esac
+exit 0

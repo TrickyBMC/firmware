@@ -1,0 +1,29 @@
+name: CI
+# Lightweight validation on PRs and pushes to main. Produces NO artifacts —
+# the kernel image is built and published from a semver tag (see release.yml),
+# so expensive builds only happen for a release you're happy with.
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: No secrets / PII in the tree
+        run: bash scrub-check.sh .
+      - name: Shellcheck the build script
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq shellcheck
+          # --severity=error gates on real bugs, not style nits.
+          shellcheck --severity=error boot-spike/build.sh

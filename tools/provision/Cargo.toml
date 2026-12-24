@@ -1,0 +1,19 @@
+[package]
+name = "provision"
+version = "0.1.0"
+edition = "2021"
+description = "Boot-time root-key provisioning: validate a pubkey, resolve first-match from pinned/env/DHCP, pin TOFU, else signal password fallback"
+
+[dependencies]
+sha2 = "0.10"
+hex = "0.4"
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+opt-level = "z"
+lto = true
+strip = true
+panic = "abort"
+codegen-units = 1

@@ -1,0 +1,81 @@
+name: Release
+# Cut a release only from a semver tag (your "we're happy" signal):
+#   git tag v0.1.0 && git push origin v0.1.0
+# Cross-builds the boot-spike kernel uImage and publishes it on a GitHub Release.
+# This is the one expensive build in the project, so it NEVER runs on a push.
+on:
+  push:
+    tags: ["v*.*.*"]
+
+permissions:
+  contents: write
+
+env:
+  KVER: "6.12"
+
+jobs:
+  kernel:
+    name: boot-spike uImage (ARMv5 / AST2300)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install cross toolchain + build deps
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq gcc-arm-linux-gnueabi bc bison flex libssl-dev \
+            u-boot-tools device-tree-compiler cpio kmod make xz-utils curl
+      - name: Cache kernel source tarball
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/kernel-src
+          key: linux-${{ env.KVER }}-tarball
+      - name: Fetch kernel source
+        run: |
+          mkdir -p ~/kernel-src
+          f="$HOME/kernel-src/linux-${KVER}.tar.xz"
+          [ -f "$f" ] || curl -fsSL -o "$f" \
+            "https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-${KVER}.tar.xz"
+      - name: Build uImage
+        run: |
+          set -e
+          export ARCH=arm CROSS_COMPILE=arm-linux-gnueabi-
+          ird="$GITHUB_WORKSPACE/initramfs"
+
+          tar xJf "$HOME/kernel-src/linux-${KVER}.tar.xz"
+          cd "linux-${KVER}"
+
+          # Board device tree.
+          cp ../boot-spike/aspeed-ast2300-z9ped16.dts arch/arm/boot/dts/aspeed/
+          echo 'dtb-$(CONFIG_ARCH_ASPEED) += aspeed-ast2300-z9ped16.dtb' \
+            >> arch/arm/boot/dts/aspeed/Makefile
+
+          # Static marker-init for the self-contained initramfs.
+          mkdir -p "$ird/dev"
+          arm-linux-gnueabi-gcc -static -Os -o "$ird/init" ../boot-spike/init.c
+          arm-linux-gnueabi-strip "$ird/init" || true
+
+          # Config: aspeed_g4_defconfig + spike deltas, with the initramfs path
+          # repointed from the authoring path to this runner's workspace.
+          make aspeed_g4_defconfig
+          sed "s#/work/spike/initramfs#${ird}#" ../boot-spike/spike.config > spike.config.ci
+          ./scripts/kconfig/merge_config.sh -m .config spike.config.ci
+          make olddefconfig
+
+          make -j"$(nproc)" zImage dtbs
+
+          # Appended-DTB zImage wrapped as a uImage (load/entry 0x40008000).
+          cat arch/arm/boot/zImage \
+              arch/arm/boot/dts/aspeed/aspeed-ast2300-z9ped16.dtb > zImage-dtb
+          mkimage -A arm -O linux -T kernel -C none -a 0x40008000 -e 0x40008000 \
+            -n ast2300-spike -d zImage-dtb "$GITHUB_WORKSPACE/uImage"
+
+          cd "$GITHUB_WORKSPACE"
+          sha256sum uImage > SHA256SUMS
+          cat SHA256SUMS
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" uImage SHA256SUMS \
+            --title "firmware ${GITHUB_REF_NAME}" \
+            --generate-notes

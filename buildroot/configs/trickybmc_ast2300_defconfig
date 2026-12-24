@@ -1,0 +1,53 @@
+# TrickyBMC AST2300 base image — Buildroot defconfig.
+# Target: ASPEED AST2300 (ARM926EJ-S, armv5te), musl, static-friendly.
+
+# --- Architecture ---
+BR2_arm=y
+BR2_arm926t=y
+
+# --- Toolchain: Buildroot-built musl ---
+BR2_TOOLCHAIN_BUILDROOT_MUSL=y
+BR2_TOOLCHAIN_BUILDROOT_CXX=y
+
+# --- System ---
+BR2_TARGET_GENERIC_HOSTNAME="trickybmc"
+BR2_TARGET_GENERIC_ISSUE="TrickyBMC AST2300"
+BR2_ROOTFS_DEVICE_CREATION_DYNAMIC_DEVTMPFS=y
+BR2_TARGET_GENERIC_ROOT_PASSWD="root"
+BR2_ROOTFS_POST_BUILD_SCRIPT="$(BR2_EXTERNAL_TRICKYBMC_PATH)/board/trickybmc/post-build.sh"
+BR2_ROOTFS_OVERLAY="$(BR2_EXTERNAL_TRICKYBMC_PATH)/board/trickybmc/rootfs-overlay"
+
+# --- Kernel: Buildroot 2025.02's native latest = 6.12.19 (6.12 LTS point
+#     release), aspeed_g4 defconfig + our fragment + our DTS, appended-DTB
+#     uImage loaded/entered at 0x40008000. ---
+# NB: a CUSTOM kernel version leaves BR2_TOOLCHAIN_HEADERS_AT_LEAST at the 2.6
+# floor (the AT_LEAST select is tied to predefined versions only), which fails
+# the strict kernel-headers check. The native LATEST wires AT_LEAST_6_12 via
+# the `select ... if BR2_KERNEL_HEADERS_AS_KERNEL` line in linux/Config.in.
+BR2_LINUX_KERNEL=y
+BR2_LINUX_KERNEL_LATEST_VERSION=y
+BR2_KERNEL_HEADERS_AS_KERNEL=y
+BR2_LINUX_KERNEL_DEFCONFIG="aspeed_g4"
+BR2_LINUX_KERNEL_CONFIG_FRAGMENT_FILES="$(BR2_EXTERNAL_TRICKYBMC_PATH)/board/trickybmc/linux.config"
+# Plain zImage; we assemble the appended-DTB uImage ourselves in post-image.sh
+# (Buildroot's APPENDED_UIMAGE recipe mishandles a subdir-qualified DTS name).
+BR2_LINUX_KERNEL_ZIMAGE=y
+BR2_LINUX_KERNEL_DTS_SUPPORT=y
+# DTS is dropped into arch/arm/boot/dts/aspeed/ by TRICKYBMC_INSTALL_DTS
+# (external.mk); build it by its subdir-qualified in-tree name.
+BR2_LINUX_KERNEL_INTREE_DTS_NAME="aspeed/aspeed-ast2300-z9ped16"
+
+# --- Userland packages ---
+BR2_PACKAGE_DROPBEAR=y
+# ethtool: cap link to 100M (see interfaces) + runtime NIC diagnostics
+BR2_PACKAGE_ETHTOOL=y
+BR2_PACKAGE_MTD=y
+BR2_PACKAGE_CA_CERTIFICATES=y
+
+# --- Root filesystem: squashfs (xz) base, read-only. ---
+BR2_TARGET_ROOTFS_SQUASHFS=y
+BR2_TARGET_ROOTFS_SQUASHFS4_XZ=y
+# BR2_TARGET_ROOTFS_TAR is not set
+
+# --- Assemble the appended-DTB uImage (load/entry 0x40008000) after images. ---
+BR2_ROOTFS_POST_IMAGE_SCRIPT="$(BR2_EXTERNAL_TRICKYBMC_PATH)/board/trickybmc/post-image.sh"

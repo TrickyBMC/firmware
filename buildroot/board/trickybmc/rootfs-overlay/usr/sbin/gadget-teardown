@@ -1,0 +1,14 @@
+#!/bin/sh
+# Cleanly unbind + remove the TrickyBMC composite gadget.
+G=/sys/kernel/config/usb_gadget/trickybmc
+[ -d "$G" ] || { echo "no gadget"; exit 0; }
+cd "$G"
+echo "" > UDC 2>/dev/null || true
+for l in configs/c.1/mass_storage.0 configs/c.1/hid.0 configs/c.1/hid.1; do [ -L "$l" ] && rm -f "$l"; done
+rmdir configs/c.1/strings/0x409 2>/dev/null || true
+rmdir configs/c.1 2>/dev/null || true
+for f in functions/mass_storage.0 functions/hid.0 functions/hid.1; do rmdir "$f" 2>/dev/null || true; done
+rmdir strings/0x409 2>/dev/null || true
+cd /; rmdir "$G" 2>/dev/null || true
+rm -f /run/trickybmc-msd.img
+echo "gadget removed"

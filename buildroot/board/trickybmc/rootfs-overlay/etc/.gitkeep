@@ -1,0 +1,2 @@
+# rootfs overlay root. Init scripts (inittab, network, dropbear, vuart getty)
+# are added by Tasks 3-6. Kept so BR2_ROOTFS_OVERLAY has a valid path.

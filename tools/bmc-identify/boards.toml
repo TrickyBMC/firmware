@@ -1,0 +1,7 @@
+# Board table, keyed by the normalised hardware fingerprint
+# (sha256("<silicon_rev:08x>:<scu_strap:08x>")[..4] in hex).
+# Model-level only — no per-unit data. Submit new fingerprints via a PR.
+
+[boards.fbfd424f]
+model = "ASUS Z9PE-D16 (AST2300 / ASMB6-iKVM)"
+notes = "AST2300 rev A1; management NIC is NC-SI + DHCP; ASMB6-iKVM SPI-flash module"

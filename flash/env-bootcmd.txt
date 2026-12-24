@@ -1,0 +1,28 @@
+# TrickyBMC u-boot env override — applied ON TOP of the stock env sector at
+# flash 0x30000 (AHB 0x20030000). The stock env carries the board's
+# ethaddr/eth1addr (unit-specific MACs) which MUST be preserved and are never
+# committed here; the flashing procedure (docs/runbooks/flash-boot.md) rewrites
+# only the entries below into a copy of the live env and reprograms the sector.
+#
+# Stock u-boot is ATAG-based (v1.1.6); our kernel is DT via an appended DTB.
+#
+# --- Task 1 (proven): boot our uImage from upper flash. ---
+# uImage lives at flash 0x1000000, directly addressable (XIP) at AHB 0x21000000.
+# bootm there decompresses the appended-DTB zImage to its load addr (0x40008000)
+# and boots it.
+bootcmd=bootm 0x21000000
+bootdelay=3
+
+# --- Task 3 (squashfs root): bootargs. rootfs squashfs is at flash 0x1700000,
+# rootfs is the 4 MB partition. The flash MASTER registers as mtd0, so the
+# 3 partitions are mtd1(uimage)/mtd2(rootfs)/mtd3(overlay) => /dev/mtdblock2.
+# Console is ttyS4 (DEBUGUART1, physical header). The AST VUART is DISABLED:
+# on this board the host Super I/O owns COM1/COM2, so the VUART cannot bridge
+# to a host COM port; off-box log path stays the P2A __log_buf read. Confirmed
+# mtdblock2 (device 31:2) from the kernel partition print on first boot.
+#
+# --- Task 5 (network+SSH, PROVEN): NC-SI DHCP + dropbear. eth0's MAC is set
+# from the board's own u-boot env (ethaddr) by /etc/init.d/S39setmac BEFORE the
+# network comes up, so DHCP reservations resolve and NC-SI forwards; the image
+# is reachable at its leased IP with root SSH (dropbear). No MAC is committed.
+bootargs=console=ttyS4,38400n8 root=/dev/mtdblock2 rootfstype=squashfs ro loglevel=8
